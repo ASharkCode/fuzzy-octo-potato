@@ -1,44 +1,98 @@
 import * as THREE from 'three';
+import { io } from "https://cdn.socket.io/4.8.3/socket.io.esm.min.js";
 
-// 1. SETUP THE WORLD
+// REPLACE THIS with your Railway URL after you deploy the server
+const socket = io("http://localhost:3000"); 
+
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x87CEEB); // Sky Blue
-
+scene.background = new THREE.Color(0x87CEEB); // Sky
 const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
-const renderer = new THREE.WebGLRenderer();
+const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setSize(window.innerWidth, window.innerHeight);
 document.body.appendChild(renderer.domElement);
 
-// 2. CREATE THE FLOOR (The Baseplate)
-const floorGeometry = new THREE.PlaneGeometry(100, 100);
-const floorMaterial = new THREE.MeshStandardMaterial({ color: 0x333333 }); // Dark Grey
-const floor = new THREE.Mesh(floorGeometry, floorMaterial);
-floor.rotation.x = -Math.PI / 2; // Lay it flat
-scene.add(floor);
-
-// 3. CREATE THE PLAYER (The "Shark" Block)
-const geometry = new THREE.BoxGeometry(1, 2, 1); // 1x2x1 block
-const material = new THREE.MeshStandardMaterial({ color: 0x00ff00 }); // Your signature Green
-const player = new THREE.Mesh(geometry, material);
-player.position.y = 1; // Stand on top of the floor
-scene.add(player);
-
-// 4. ADD LIGHT (Otherwise it's pitch black)
+// LIGHTING
 const light = new THREE.DirectionalLight(0xffffff, 1);
 light.position.set(5, 10, 7.5);
-scene.add(light);
-scene.add(new THREE.AmbientLight(0x404040)); // Soft white light
+scene.add(light, new THREE.AmbientLight(0x404040));
 
-camera.position.z = 5;
-camera.position.y = 3;
-camera.lookAt(player.position);
+// BASEPLATE
+const floor = new THREE.Mesh(
+    new THREE.PlaneGeometry(100, 100),
+    new THREE.MeshStandardMaterial({ color: 0x222222 })
+);
+floor.rotation.x = -Math.PI / 2;
+scene.add(floor);
 
-// 5. THE GAME LOOP (The Heartbeat)
-function animate() {
-    requestAnimationFrame(animate);
-    
-    // This is where we'll eventually add movement code
-    renderer.render(scene, camera);
+// PLAYER DICTIONARY
+const otherPlayers = {};
+let playerBox;
+
+// INITIALIZE MY PLAYER
+function createPlayer(id, data, isLocal) {
+    const geometry = new THREE.BoxGeometry(1, 2, 1);
+    const material = new THREE.MeshStandardMaterial({ color: isLocal ? 0x00ff00 : 0xffffff });
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.position.set(data.x, 1, data.z);
+    scene.add(mesh);
+    return mesh;
 }
 
+// SOCKET LOGIC
+socket.on('currentPlayers', (players) => {
+    Object.keys(players).forEach((id) => {
+        if (id === socket.id) {
+            playerBox = createPlayer(id, players[id], true);
+        } else {
+            otherPlayers[id] = createPlayer(id, players[id], false);
+        }
+    });
+});
+
+socket.on('newPlayer', (data) => {
+    otherPlayers[data.id] = createPlayer(data.id, data.info, false);
+});
+
+socket.on('playerMoved', (data) => {
+    if (otherPlayers[data.id]) {
+        otherPlayers[data.id].position.set(data.pos.x, 1, data.pos.z);
+    }
+});
+
+socket.on('playerDisconnected', (id) => {
+    if (otherPlayers[id]) {
+        scene.remove(otherPlayers[id]);
+        delete otherPlayers[id];
+    }
+});
+
+// MOVEMENT CONTROLS
+const keys = {};
+window.onkeydown = (e) => keys[e.key.toLowerCase()] = true;
+window.onkeyup = (e) => keys[e.key.toLowerCase()] = false;
+
+function update() {
+    if (playerBox) {
+        const speed = 0.1;
+        let moved = false;
+
+        if (keys['w']) { playerBox.position.z -= speed; moved = true; }
+        if (keys['s']) { playerBox.position.z += speed; moved = true; }
+        if (keys['a']) { playerBox.position.x -= speed; moved = true; }
+        if (keys['d']) { playerBox.position.x += speed; moved = true; }
+
+        if (moved) {
+            socket.emit('playerMovement', { x: playerBox.position.x, z: playerBox.position.z });
+            camera.position.set(playerBox.position.x, 5, playerBox.position.z + 10);
+            camera.lookAt(playerBox.position);
+        }
+    }
+}
+
+// GAME LOOP
+function animate() {
+    requestAnimationFrame(animate);
+    update();
+    renderer.render(scene, camera);
+}
 animate();
